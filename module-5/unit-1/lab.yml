@@ -54,9 +54,9 @@ vars:
 setup:
   - run: apt install -y vim git python3-yaml
   # act reads the repository details from git, so make the lab folder a repository.
+  # Runs as root: the lab folder is still root-owned here, and install.sh chowns it (including .git) to labuser afterwards.
   - run: '[ -d .git ] || { git init -q && git add -A && git -c user.name="Lab" -c user.email="lab@example.invalid" commit -qm "Initial commit"; }'
     cwd: ${lab_dir}
-    as_user: labuser
 
 steps:
   # ---------------------------------------------------------------------------
