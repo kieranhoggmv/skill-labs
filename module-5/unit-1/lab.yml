@@ -47,12 +47,13 @@ lab_instructions: |
 
 vars:
   lab_dir: /home/labuser/lab
-  # Checks run outside an interactive shell, where the learner's `act` alias doesn't exist.
-  act: gh act --action-offline-mode
+  # Checks pass the actrc settings explicitly, so they don't depend on which HOME act sees.
+  act: act -P ubuntu-latest=catthehacker/ubuntu:act-latest --action-offline-mode
   image: logistics-app:latest
 
 setup:
-  - run: apt install -y vim git python3-yaml
+  # Installs Docker, act and its config for labuser, vim, git and python3-yaml.
+  - script: setup.sh
   # act reads the repository details from git, so make the lab folder a repository.
   # Runs as root: the lab folder is still root-owned here, and install.sh chowns it (including .git) to labuser afterwards.
   - run: '[ -d .git ] || { git init -q && git add -A && git -c user.name="Lab" -c user.email="lab@example.invalid" commit -qm "Initial commit"; }'
