@@ -131,14 +131,13 @@ steps:
       expect:
         exit_code: 0
       feedback_on_fail: The `act` command couldn't be found. Ask your coach to run the lab setup again.
-    - id: runner-image-pulled
-      description: act has run the workflow
-      run: docker image inspect ${runner_image} >/dev/null
-      depends_on: [docker-available]
+    - id: slow-run-built-image
+      description: "You ran the workflow and it got as far as the container build"
+      run: docker image inspect ${app_image} > /dev/null
       timeout: 30s
       expect:
         exit_code: 0
-      feedback_on_fail: The runner image for `act` isn't on this machine yet, so `act` hasn't run the workflow. Run `act` from `~/lab`, let it run until it fails, then run `check` again.
+      feedback_on_fail: "There's no sign the workflow has run yet. Run `act` from the lab folder and wait for it to finish. It fails, but only after building the container image."
 
 - id: analyse-the-structural-bottleneck
   title: Analyse the Structural Bottleneck
