@@ -1,0 +1,408 @@
+schema: 1
+id: pipeline-orchestration-github-actions
+title: "Pipeline Orchestration with GitHub Actions"
+module: 5
+unit: 1
+progression: linear
+user: labuser
+
+lab_instructions: |
+  ## Commands
+  Inside the lab environment, you can use the following commands:
+  * `start` to start the lab (or click the start button)
+  * `check` to see if you have completed a task
+  * `hint` to see if there are any extra hints available
+  * `back` and `next` to move between tasks, providing you have completed them
+
+  ## Scenario
+  Your engineering squad has just inherited a shared code repository. The previous team tried to automate
+  its checks with a GitHub Actions workflow in `.github/workflows/ci.yaml`, but developers complain that the
+  continuous integration (CI) process is **slow** and **breaks without clear, immediate feedback**.
+
+  On first inspection you notice two flaws:
+
+  1. The workflow breaks the **Fail Fast** principle: it runs a heavy, slow container build before the
+     lightweight code quality checks.
+  2. The workflow fails at runtime because of a **syntax error** in the codebase.
+
+  Your objective is to reorder the pipeline so it fails fast, diagnose the failure from the terminal logs,
+  and fix the code so the pipeline runs green.
+
+  | Task | Focus | Outcome |
+  | :--- | :--- | :--- |
+  | 1 | Run the workflow | You've seen the pipeline run locally with `act` and fail slowly |
+  | 2 | Analyse the bottleneck | You can explain why the step order makes the pipeline slow |
+  | 3 | Fail fast | The lint check runs **before** the container build |
+  | 4 | Diagnose and fix | The syntax error reported by the linter is fixed |
+  | 5 | Green run | The whole workflow passes |
+
+  You'll work with these files in your current directory:
+
+  - `.github/workflows/ci.yaml` - the GitHub Actions workflow
+  - `app.py` - the application code
+  - `Dockerfile` - builds the application container image
+  - `requirements.txt` - the development dependencies, including the `flake8` linter
+
+  Solution walkthrough: https://youtu.be/pmwDrLVJuDQ
+
+vars:
+  lab_dir: /home/labuser/lab
+  # Checks pass the actrc settings explicitly, so they don't depend on which HOME act sees.
+  act: act -P ubuntu-latest=catthehacker/ubuntu:act-latest --action-offline-mode
+  image: logistics-app:latest
+
+setup:
+  # Installs Docker, act and its config for labuser, vim, git and python3-yaml.
+  - script: setup.sh
+  # act reads the repository details from git, so make the lab folder a repository.
+  # Runs as root: the lab folder is still root-owned here, and install.sh chowns it (including .git) to labuser afterwards.
+  - run: '[ -d .git ] || { git init -q && git add -A && git -c user.name="Lab" -c user.email="lab@example.invalid" commit -qm "Initial commit"; }'
+    cwd: ${lab_dir}
+
+steps:
+  # ---------------------------------------------------------------------------
+  # TASK 1: Run the workflow
+  # ---------------------------------------------------------------------------
+  - id: run-workflow
+    title: "Run the workflow"
+    setup:
+      # Remove any image from an earlier attempt, so the check below proves this run built it.
+      - run: docker rmi -f ${image} > /dev/null 2>&1 || true
+    instructions: |
+      In this workshop you'll use an open source tool called `act`.
+
+      Instead of committing code to a remote repository and waiting for a cloud provider to allocate a
+      worker, `act` reads your GitHub Actions workflow files and runs them **on your own machine** inside
+      Docker containers. You get instant feedback, and broken experiments don't clutter your repository
+      history.
+
+      1. Check you're in the root of the project repository: {% ls -a %}
+
+         You should see `.github`, `app.py`, `Dockerfile` and `requirements.txt`.
+      2. Start the local CI runner: {% act %}
+      3. Watch the output. You'll see `act` pull the Docker images it needs and then start the job defined in
+         your workflow.
+      4. Let it run until it **fails**. Pay close attention to how long it takes before the failure is
+         reported.
+    hints:
+      - id: run-workflow-hint-1
+        text: "The first run is the slowest, because `act` has to download its runner image and the actions the workflow uses. Later runs reuse them."
+      - id: run-workflow-hint-2
+        text: "Each line of output starts with the job name in square brackets, then the step. Lines starting with `⭐ Run` show each step as it begins, and `✅` or `❌` show how it ended."
+        reveal_after: 3m
+      - id: run-workflow-hint-3
+        text: "If `act` reports it can't connect to the Docker daemon, run {% docker ps %}. If that fails too, ask your coach to check Docker is running on your VM."
+        after_failed_attempts: 2
+    checks:
+      - id: docker-available
+        description: "Docker is running and you can use it"
+        run: docker info
+        timeout: 30s
+        expect:
+          exit_code: 0
+        feedback_on_fail: "Docker isn't available to your user, so `act` can't run. Ask your coach to check Docker is installed and running on your VM."
+        required: false
+      - id: act-available
+        description: "act is installed"
+        run: ${act} --version
+        expect:
+          exit_code: 0
+        feedback_on_fail: "`act` isn't installed for your user. Ask your coach to check the VM setup."
+        required: false
+      - id: slow-run-built-image
+        description: "You ran the workflow and it got as far as the container build"
+        run: docker image inspect ${image} > /dev/null
+        timeout: 30s
+        expect:
+          exit_code: 0
+        feedback_on_fail: "There's no sign the workflow has run yet. Run `act` from the lab folder and wait for it to finish. It fails, but only after building the container image."
+
+  # ---------------------------------------------------------------------------
+  # TASK 2: Analyse the structural bottleneck
+  # ---------------------------------------------------------------------------
+  - id: analyse-bottleneck
+    title: "Analyse the structural bottleneck"
+    instructions: |
+      You've seen the pipeline fail slowly. Now work out **why** it was orchestrated this way.
+
+      A CI pipeline is just a set of automated instructions. If they run in the wrong order, the pipeline
+      becomes a bottleneck for the whole development team.
+
+      1. Open the workflow file: {% vim .github/workflows/ci.yaml %}
+      2. Scroll down to the `steps:` section of the `pipeline` job.
+      3. Identify the order the steps run in. You'll see a heavy, slow task (building a Docker container
+         image) listed **before** the lightweight task (static code analysis, or linting).
+
+      When you've found both steps and understood the problem, exit Vim with `:q` and run `next`.
+    hints:
+      - id: analyse-hint-1
+        text: "Steps in a job run from top to bottom. Each one starts with `- name:`."
+      - id: analyse-hint-2
+        text: "The heavy step is the one that runs `docker build`. The lightweight check is the one that runs `flake8`. Which one runs first?"
+        reveal_after: 2m
+      - id: analyse-hint-3
+        text: "Also notice that `flake8` is installed by the `Install Development Dependencies` step. Keep that in mind when you reorder the steps."
+        reveal: on_request
+
+  # ---------------------------------------------------------------------------
+  # TASK 3: Implement the fail-fast principle
+  # ---------------------------------------------------------------------------
+  - id: fail-fast
+    title: "Implement the fail-fast principle"
+    instructions: |
+      To fix the bottleneck, apply the **Fail Fast** principle: the fastest, least resource-intensive
+      quality checks should always run first. If a fast check fails, the pipeline stops immediately, saving
+      time and compute.
+
+      1. Open the workflow file: {% vim .github/workflows/ci.yaml %}
+      2. Move the linting step so that it runs **before** the container build step. The linter must still
+         run **after** the step that installs it.
+      3. Check your YAML indentation. YAML relies on spacing, so each `- name:` must line up with the steps
+         around it.
+      4. Save the file and exit Vim with `:wq`.
+      5. Run the local CI runner again: {% act %}
+      6. Watch the logs. The pipeline should now fail **before** it builds the container image.
+    hints:
+      - id: fail-fast-hint-1
+        text: "Moving the `Package Application (Build Image)` step to the end of the list gets the same result as moving the lint step above it, with less cutting and pasting."
+      - id: fail-fast-hint-2
+        text: |
+          To move a block in Vim:
+
+          1. Put the cursor on the first line of the block and press `V` to select whole lines
+          2. Press `j` until the whole step is selected
+          3. Press `d` to cut it
+          4. Move the cursor to where it should go and press `p` to paste below the cursor, or `P` to paste above
+        reveal_after: 3m
+      - id: fail-fast-hint-3
+        text: "If you see `flake8: command not found`, the lint step is running before `Install Development Dependencies`. Keep the install step above the lint step."
+        after_failed_attempts: 2
+      - id: fail-fast-hint-4
+        text: |
+          The steps should run in this order:
+
+          1. `Checkout Source Code`
+          2. `Set up Python Environment`
+          3. `Install Development Dependencies`
+          4. `Run Static Code Analysis (Linting)`
+          5. `Package Application (Build Image)`
+        reveal: on_request
+    checks:
+      - id: workflow-valid
+        description: "act can read the workflow"
+        run: ${act} --list 2>&1
+        cwd: ${lab_dir}
+        timeout: 60s
+        expect:
+          exit_code: 0
+        feedback_on_fail: "`act` can't read `.github/workflows/ci.yaml`. Check your indentation: every `- name:` should line up with the other steps, and the lines under it should be indented the same as before."
+      - id: step-order
+        description: "Dependencies are installed, then linting runs, then the container is built"
+        depends_on: [workflow-valid]
+        regression: true
+        run: |
+          python3 - <<'EOF'
+          import sys
+          import yaml
+
+          try:
+              with open(".github/workflows/ci.yaml") as workflow_file:
+                  workflow = yaml.safe_load(workflow_file)
+              steps = [step for job in workflow["jobs"].values() for step in job.get("steps") or []]
+          except Exception:
+              print("INVALID")
+              sys.exit(1)
+
+          def position(text):
+              for index, step in enumerate(steps):
+                  if isinstance(step, dict) and text in str(step.get("run", "")):
+                      return index
+              return -1
+
+          lint, build, deps = position("flake8"), position("docker build"), position("requirements.txt")
+          if lint < 0:
+              print("LINT_MISSING")
+          elif build < 0:
+              print("BUILD_MISSING")
+          elif deps < 0:
+              print("DEPS_MISSING")
+          elif lint > build:
+              print("LINT_AFTER_BUILD")
+          elif deps > lint:
+              print("DEPS_AFTER_LINT")
+          else:
+              print("OK")
+              sys.exit(0)
+          sys.exit(1)
+          EOF
+        cwd: ${lab_dir}
+        expect:
+          exit_code: 0
+          stdout:
+            equals: "OK"
+        feedback_on_fail: "The steps aren't in a fail-fast order yet. Install the dependencies, then lint, then build the container image."
+        feedback_rules:
+          - when:
+              stdout:
+                contains: "LINT_AFTER_BUILD"
+            message: "The container build still runs before the lint step. Move the lint step above `Package Application (Build Image)`."
+          - when:
+              stdout:
+                contains: "DEPS_AFTER_LINT"
+            message: "The lint step now runs before `flake8` is installed. Keep `Install Development Dependencies` above the lint step."
+          - when:
+              stdout:
+                contains: "LINT_MISSING"
+            message: "The step that runs `flake8` is missing. Reordering is fine, but don't delete the lint step."
+          - when:
+              stdout:
+                contains: "BUILD_MISSING"
+            message: "The step that runs `docker build` is missing. Failing fast means running it last, not removing it."
+          - when:
+              stdout:
+                contains: "DEPS_MISSING"
+            message: "The step that installs `requirements.txt` is missing. The lint step needs it to install `flake8`."
+          - when:
+              stdout:
+                contains: "INVALID"
+            message: "The workflow file couldn't be read as YAML. Check your indentation."
+      - id: fails-before-build
+        description: "A lint failure stops the pipeline before the container build"
+        depends_on: [step-order]
+        # Runs a copy of the lab with a file that fails linting, so it works whether or not app.py is fixed yet.
+        run: |-
+          tmp=$(mktemp -d) && cp -a . "$tmp" && cd "$tmp" && printf 'print(\n' > zz_lint_probe.py && ${act} 2>&1; status=$?; rm -rf "$tmp"; exit $status
+        cwd: ${lab_dir}
+        timeout: 5m
+        expect:
+          exit_code:
+            not: 0
+          stdout:
+            contains: "E999"
+            not_contains: "Executing application compilation"
+        feedback_on_fail: "We ran your workflow against a file with a syntax error. It should fail at the lint step without building the container image."
+        feedback_rules:
+          - when:
+              stdout:
+                contains: "Executing application compilation"
+            message: "The container build still ran before the pipeline failed. Check the build step is below the lint step."
+          - when:
+              stdout:
+                contains: "command not found"
+            message: "`flake8` wasn't installed when the lint step ran. Keep `Install Development Dependencies` above the lint step."
+
+  # ---------------------------------------------------------------------------
+  # TASK 4: Diagnose and fix the codebase error
+  # ---------------------------------------------------------------------------
+  - id: fix-code
+    title: "Diagnose and fix the codebase error"
+    instructions: |
+      The pipeline is now efficient, but the application code is still broken.
+
+      As a DevOps engineer, you'll often read raw console logs to help developers find exactly where their
+      code is failing. A dashboard might show a red "failed" badge, but the raw logs hold the answer.
+
+      1. Scroll through the output from your last `act` run, or run {% act %} again.
+      2. Read the logs from the **bottom up**, looking for the output from the `flake8` linter.
+      3. Find the error. The linter gives the **file name**, the **line number** and the **syntax error**.
+      4. Open the file in Vim, go to that line, fix the mistake and save the file.
+    hints:
+      - id: fix-code-hint-1
+        text: "`flake8` errors look like `file:line:column: CODE message`. Code `E999` means Python couldn't parse the file at all."
+      - id: fix-code-hint-2
+        text: "In Vim, type `:` followed by a line number and press Enter to jump to that line, for example `:7`."
+        reveal_after: 2m
+      - id: fix-code-hint-3
+        text: "Python reports `'(' was never closed`. Look for a bracket that is opened but not closed on that line."
+        after_failed_attempts: 2
+      - id: fix-code-hint-4
+        text: |
+          The `print` call in `calculate_shipping_cost` is missing its closing bracket. It should be:
+
+          ```python
+          print(f"Processing shipment for package weight: {weight}")
+          ```
+        reveal: on_request
+    checks:
+      - id: app-parses
+        description: "app.py has no syntax errors"
+        run: python3 -c "import ast; ast.parse(open('app.py').read(), 'app.py')"
+        cwd: ${lab_dir}
+        expect:
+          exit_code: 0
+        feedback_on_fail: "`app.py` still has a syntax error. Find the line `flake8` reported and fix it."
+        feedback_rules:
+          - when:
+              stderr:
+                contains: "was never closed"
+            message: "There's still a bracket in `app.py` that is opened but never closed."
+      - id: print-kept
+        description: "The shipment message is fixed, not deleted"
+        depends_on: [app-parses]
+        run: cat app.py
+        cwd: ${lab_dir}
+        expect:
+          stdout:
+            matches: 'print\(f"Processing shipment for package weight: \{weight\}"\)'
+        feedback_on_fail: "Fix the broken `print` line rather than deleting or rewriting it. It should print `Processing shipment for package weight: {weight}`."
+      - id: app-runs
+        description: "app.py still calculates the shipping cost"
+        depends_on: [app-parses]
+        run: python3 app.py
+        cwd: ${lab_dir}
+        expect:
+          exit_code: 0
+          stdout:
+            matches: 'Total Shipping Cost: .?15\.0'
+        feedback_on_fail: "`python3 app.py` should print `Total Shipping Cost: £15.0`. Only fix the syntax error; leave the rest of the code as it was."
+
+  # ---------------------------------------------------------------------------
+  # TASK 5: Verify a successful green run
+  # ---------------------------------------------------------------------------
+  - id: green-run
+    title: "Verify a successful green run"
+    setup:
+      # Remove the image built in Task 1, so the check below proves the build step ran in a passing pipeline.
+      - run: docker rmi -f ${image} > /dev/null 2>&1 || true
+    instructions: |
+      The last step of any pipeline orchestration task is to prove that everything works together.
+
+      You've reordered the pipeline and fixed the code. Now show the system is stable and ready to deploy.
+
+      1. Run the local CI runner one last time: {% act %}
+      2. Watch the output as it works through every step in the workflow.
+      3. You should see every step succeed, ending with `Job succeeded`.
+    hints:
+      - id: green-run-hint-1
+        text: "If the lint step fails again, read the `flake8` output: it tells you the file and line to fix."
+      - id: green-run-hint-2
+        text: "If the build step fails, check you haven't changed the `Dockerfile` or renamed `app.py`."
+        after_failed_attempts: 2
+    checks:
+      - id: pipeline-green
+        description: "The whole workflow passes, including the container build"
+        run: ${act} 2>&1
+        cwd: ${lab_dir}
+        timeout: 10m
+        expect:
+          exit_code: 0
+          stdout:
+            contains: "Job succeeded"
+        feedback_on_fail: "The workflow didn't pass. Run `act` and read the output from the bottom up to find the step that failed."
+        feedback_rules:
+          - when:
+              stdout:
+                contains: "E999"
+            message: "The lint step found a syntax error. Read the `flake8` output for the file and line, and fix it."
+          - when:
+              stdout:
+                contains: "command not found"
+            message: "A command wasn't found. Check `Install Development Dependencies` still runs before the lint step."
+      - id: image-built
+        description: "The pipeline built the application image"
+        depends_on: [pipeline-green]
+        run: docker image inspect ${image} > /dev/null
+        timeout: 30s
+        expect:
+          exit_code: 0
+        feedback_on_fail: "The pipeline passed but didn't build `logistics-app:latest`. Check the `Package Application (Build Image)` step is still in the workflow."
